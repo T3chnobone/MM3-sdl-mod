@@ -6056,7 +6056,7 @@ index 23ea22cf..915626a9 100644
  #endif
 diff --git a/src/input/input_bindings.h b/src/input/input_bindings.h
 new file mode 100644
-index 00000000..693c782c
+index 00000000..caaa3e29
 --- /dev/null
 +++ b/src/input/input_bindings.h
 @@ -0,0 +1,228 @@
@@ -6256,9 +6256,9 @@ index 00000000..693c782c
 +}
 +
 +/* Who plays on a game controller port (RECOMP_INPUT_P1..P4): NONE, or
-+ * sources joined by '+', each PAD1..PAD4 (that host controller), KEYS1 (the
++ * sources joined by '+', each PAD1..PAD8 (that host controller), KEYS1 (the
 + * keyboard) or KEYS2 (its second set), at most one pad and one keyboard set.
-+ * *pad is 0-3 or -1, *keys 0 (none), 1 or 2. Malformed text changes nothing. */
++ * *pad is 0-7 or -1, *keys 0 (none), 1 or 2. Malformed text changes nothing. */
 +static int xb_player_input_parse(const char *text, int *pad, int *keys)
 +{
 +    int new_pad = -1, new_keys = 0;
@@ -6272,7 +6272,7 @@ index 00000000..693c782c
 +            *pad = -1; *keys = 0;
 +            return 1;
 +        }
-+        if (end - begin == 4 && xb_binding_name(begin, begin + 3, "PAD") && begin[3] >= '1' && begin[3] <= '4' &&
++        if (end - begin == 4 && xb_binding_name(begin, begin + 3, "PAD") && begin[3] >= '1' && begin[3] <= '8' &&
 +            new_pad < 0)
 +            new_pad = begin[3] - '1';
 +        else if (end - begin == 5 && xb_binding_name(begin, begin + 4, "KEYS") &&
@@ -6795,10 +6795,10 @@ index 00000000..a162750a
 +
 +#endif
 diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
-index 4bffbb4b..41b2bb50 100644
+index 4bffbb4b..e6329f97 100644
 --- a/src/input/xinput_device.c
 +++ b/src/input/xinput_device.c
-@@ -26,16 +26,113 @@
+@@ -26,27 +26,147 @@
  #include <string.h>
  
  static XBOX_KEYBOARD_HOOK s_keyboard_hook;
@@ -6845,8 +6845,8 @@ index 4bffbb4b..41b2bb50 100644
 +    atomic_store(&s_modal_packet[port], original);
 +    return original;
 +}
- #endif
- 
++#endif
++
 +static XBOX_KEYBOARD_DRIVING_PROBE s_keyboard_driving_probe;
 +
 +void xbox_InputSetKeyboardDrivingProbe(XBOX_KEYBOARD_DRIVING_PROBE probe)
@@ -6858,8 +6858,9 @@ index 4bffbb4b..41b2bb50 100644
 +#include <xinput.h>
 +#endif
 +/* The Direct3D 11 build reads XInput pads first (Steam Input presents every pad
-+ * as one) and falls back to SDL3 for the rest. SDL's Windows raw input arrives on
-+ * the thread that started SDL, which the launcher owns and never pumps again. */
++ * as one), then the SDL3 gamepads XInput does not see (PlayStation, Switch and
++ * other pads). SDL's Windows raw input arrives on the thread that started SDL,
++ * which the launcher owns and never pumps again. */
 +#if defined(_WIN32) && !defined(XBOXRECOMP_SDL3) && !defined(XBOX_INPUT_HOST_PAD)
 +#define XBOX_INPUT_XINPUT_FIRST 1
 +#pragma comment(lib, "xinput.lib")
@@ -6892,15 +6893,32 @@ index 4bffbb4b..41b2bb50 100644
 +    return -1;
 +}
 +
-+/* The SDL fallback serves a pad only while no XInput pad exists: SDL also lists
-+ * the XInput pads, under indexes of its own. */
-+static int xinput_any(void)
++/* How many XInput slots hold a pad. */
++static DWORD xinput_count(void)
 +{
 +    XINPUT_STATE state;
-+    return xinput_slot(0, &state) >= 0;
++    DWORD slot, count = 0;
++    for (slot = 0; slot < XUSER_MAX_COUNT; ++slot)
++        if (xinput_state(slot, &state) == ERROR_SUCCESS)
++            ++count;
++    return count;
 +}
-+#endif
 +
++/* RECOMP_SDL_PADS=0 brings back 2.8.7's rule: SDL serves pads only while no
++ * XInput pad exists, so a PlayStation pad beside an Xbox one is not read. */
++static int sdl_pads_merged(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        const char *v = getenv("RECOMP_SDL_PADS");
++        on = !(v && *v == '0');
++        if (!on)
++            fprintf(stderr, "[INPUT] RECOMP_SDL_PADS=0: SDL controllers only when no XInput pad is connected\n");
++    }
++    return on;
++}
+ #endif
+ 
 +typedef struct HostWheelInput {
 +    SHORT steer;
 +    BYTE throttle, brake;
@@ -6913,7 +6931,29 @@ index 4bffbb4b..41b2bb50 100644
  /* A contract test defines XBOX_INPUT_HOST_PAD and supplies host_pad_state itself;
   * everything else is the production SDL3 code. */
  #ifndef XBOX_INPUT_HOST_PAD
-@@ -68,9 +165,10 @@ static void pad_unlock(void)
+ #include <SDL3/SDL.h>
+ 
+-/* SDL3 gamepads as XInput ports: port n is the n-th gamepad SDL lists. The
+- * framebuffer window's thread pumps SDL events, which keeps the state
+- * current; SDL locks its joystick state, so reading it here is safe. */
+-static SDL_Gamepad *g_sdl_pads[XBOX_MAX_CONTROLLERS];
+-static XINPUT_GAMEPAD g_sdl_last[XBOX_MAX_CONTROLLERS];
+-static DWORD g_sdl_packet[XBOX_MAX_CONTROLLERS];
++/* SDL3 gamepads as host controllers. Host controller n is the n-th XInput pad
++ * and, after those, the n-th SDL gamepad XInput does not read (sdl_listed).
++ * Off Windows and with the SDL3 renderer every SDL gamepad is listed. The
++ * framebuffer window's thread (or SDL's joystick thread) keeps the state
++ * current; SDL locks its joystick state, so reading it here is safe. Opening
++ * one gamepad twice is reference counted, so two entries may share a pad
++ * while the list shifts. */
++static SDL_Gamepad *g_sdl_pads[XBOX_HOST_PADS];
++static SDL_JoystickID g_sdl_ids[XBOX_HOST_PADS];
++static XINPUT_GAMEPAD g_sdl_last[XBOX_HOST_PADS];
++static DWORD g_sdl_packet[XBOX_HOST_PADS];
+ 
+ /* The pads are read from the title's threads and from launchers and overlays
+  * (xbox_InputHostPad), so the open handles and the packet counters sit behind
+@@ -68,9 +188,10 @@ static void pad_unlock(void)
      SDL_UnlockMutex(s_pad_lock);
  }
  
@@ -6926,32 +6966,117 @@ index 4bffbb4b..41b2bb50 100644
  #if defined(_WIN32) && !defined(XBOXRECOMP_SDL3)
      /* The Direct3D 11 window is a Win32 one, so nothing pumps SDL events:
       * refresh the pad state here, at most once a millisecond. */
-@@ -83,6 +181,12 @@ static SDL_Gamepad *sdl_pad(DWORD port)
+@@ -83,24 +204,95 @@ static SDL_Gamepad *sdl_pad(DWORD port)
          }
      }
  #endif
+-    SDL_Gamepad *pad = g_sdl_pads[port];
+-    if (pad && SDL_GamepadConnected(pad))
+-        return pad;
+-    if (pad) {
 +}
 +
-+static SDL_Gamepad *sdl_pad(DWORD port)
++/* An SDL gamepad that XInput already reads, so listing it would give one pad
++ * two players: SDL's own XInput driver ('x' in the GUID's driver byte), or an
++ * Xbox pad that SDL reaches another way while XInput sees it too. */
++static int sdl_is_xinput(SDL_JoystickID id)
 +{
-+    static Uint64 next_scan[XBOX_MAX_CONTROLLERS];
++#ifdef XBOX_INPUT_XINPUT_FIRST
++    SDL_GUID guid = SDL_GetGamepadGUIDForID(id);
++    SDL_GamepadType type = SDL_GetGamepadTypeForID(id);
++    return guid.data[14] == 'x' || type == SDL_GAMEPAD_TYPE_XBOX360 || type == SDL_GAMEPAD_TYPE_XBOXONE;
++#else
++    (void)id;
++    return 0;
++#endif
++}
++
++/* The SDL gamepads host controllers can use, in SDL's order: ids[0..count). */
++static int sdl_listed(SDL_JoystickID *out, int max)
++{
++    int count = 0, listed = 0;
++    SDL_JoystickID *ids = SDL_GetGamepads(&count);
++    for (int i = 0; ids && i < count && listed < max; ++i)
++        if (!sdl_is_xinput(ids[i]))
++            out[listed++] = ids[i];
++    SDL_free(ids);
++    return listed;
++}
++
++/* The n-th listed SDL gamepad (n is 0-based, after the XInput pads). */
++static SDL_Gamepad *sdl_pad(DWORD n)
++{
++    static Uint64 next_scan[XBOX_HOST_PADS];
++    if (n >= XBOX_HOST_PADS)
++        return NULL;
 +    refresh_host_input();
-     SDL_Gamepad *pad = g_sdl_pads[port];
-     if (pad && SDL_GamepadConnected(pad))
-         return pad;
-@@ -92,6 +196,11 @@ static SDL_Gamepad *sdl_pad(DWORD port)
++    SDL_Gamepad *pad = g_sdl_pads[n];
++    if (pad && !SDL_GamepadConnected(pad)) {
+         SDL_CloseGamepad(pad);
+-        g_sdl_pads[port] = NULL;
++        g_sdl_pads[n] = pad = NULL;
++        g_sdl_ids[n] = 0;
      }
-     if (SDL_GetTicks() < next_scan[port])
-         return NULL;
+-    if (SDL_GetTicks() < next_scan[port])
+-        return NULL;
+-    next_scan[port] = SDL_GetTicks() + 1000; /* hot-plug check, not every poll */
++    /* Hot-plug check once a second, not every poll: a pad plugged in before
++     * this one moves it along the list. */
++    if (SDL_GetTicks() < next_scan[n])
++        return pad;
 +#ifndef XBOX_INPUT_HOST_PAD
 +    /* Without a window (headless runs) nothing has started the subsystem. */
 +    if (!SDL_WasInit(SDL_INIT_GAMEPAD))
 +        SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 +#endif
-     next_scan[port] = SDL_GetTicks() + 1000; /* hot-plug check, not every poll */
++    next_scan[n] = SDL_GetTicks() + 1000;
      {
-         int count = 0;
-@@ -120,10 +229,17 @@ static DWORD host_pad_state_locked(DWORD port, XINPUT_STATE *state)
+-        int count = 0;
+-        SDL_JoystickID *ids = SDL_GetGamepads(&count);
+-        if (ids && (int)port < count)
+-            g_sdl_pads[port] = SDL_OpenGamepad(ids[port]);
+-        SDL_free(ids);
++        SDL_JoystickID ids[XBOX_HOST_PADS];
++        int count = sdl_listed(ids, XBOX_HOST_PADS);
++        SDL_JoystickID id = (int)n < count ? ids[n] : 0;
++        if (id != g_sdl_ids[n]) {
++            if (pad)
++                SDL_CloseGamepad(pad);
++            g_sdl_pads[n] = pad = id ? SDL_OpenGamepad(id) : NULL;
++            g_sdl_ids[n] = pad ? id : 0;
++            if (pad)
++                fprintf(stderr, "[INPUT] SDL controller %u: %s\n", (unsigned)n + 1,
++                        SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "(unnamed)");
++        }
+     }
+-    return g_sdl_pads[port];
++    return pad;
++}
++
++/* Which device host controller `port` is: an XInput slot (*slot >= 0) or the
++ * n-th listed SDL gamepad (returned, *slot -1). -1 when there is none. */
++static int host_pad_source(DWORD port, XINPUT_STATE *state, int *slot)
++{
++    *slot = -1;
++    if (port >= XBOX_HOST_PADS)
++        return -1;
++#ifdef XBOX_INPUT_XINPUT_FIRST
++    if ((*slot = xinput_slot(port, state)) >= 0)
++        return -1;
++    {
++        DWORD xinput = xinput_count();
++        if (!sdl_pads_merged())
++            return xinput ? -1 : (int)port;
++        return port >= xinput ? (int)(port - xinput) : -1;
++    }
++#else
++    (void)state;
++    return (int)port;
++#endif
+ }
+ 
+ static DWORD host_pad_state_locked(DWORD port, XINPUT_STATE *state)
+@@ -120,10 +312,14 @@ static DWORD host_pad_state_locked(DWORD port, XINPUT_STATE *state)
          { SDL_GAMEPAD_BUTTON_EAST, XINPUT_GAMEPAD_B },
          { SDL_GAMEPAD_BUTTON_WEST, XINPUT_GAMEPAD_X },
          { SDL_GAMEPAD_BUTTON_NORTH, XINPUT_GAMEPAD_Y } };
@@ -6959,50 +7084,48 @@ index 4bffbb4b..41b2bb50 100644
 +    SDL_Gamepad *pad;
      XINPUT_GAMEPAD *g = &state->Gamepad;
      size_t i;
++    int slot, n = host_pad_source(port, state, &slot);
  
-+#ifdef XBOX_INPUT_XINPUT_FIRST
-+    if (xinput_slot(port, state) >= 0)
++    if (slot >= 0)
 +        return ERROR_SUCCESS;
-+    if (xinput_any())
-+        return ERROR_DEVICE_NOT_CONNECTED;
-+#endif
-+    pad = sdl_pad(port);
++    pad = n >= 0 ? sdl_pad((DWORD)n) : NULL;
      if (!pad)
          return ERROR_DEVICE_NOT_CONNECTED;
      memset(state, 0, sizeof *state);
-@@ -159,6 +275,13 @@ static DWORD host_pad_state(DWORD port, XINPUT_STATE *state)
+@@ -158,9 +354,11 @@ static DWORD host_pad_state(DWORD port, XINPUT_STATE *state)
+ 
  static int host_pad_present(DWORD port)
  {
-     int present;
-+#ifdef XBOX_INPUT_XINPUT_FIRST
+-    int present;
++    int present, slot;
 +    XINPUT_STATE xstate;
-+    if (xinput_slot(port, &xstate) >= 0)
-+        return 1;
-+    if (xinput_any())
-+        return 0;
-+#endif
      pad_lock();
-     present = sdl_pad(port) != NULL;
+-    present = sdl_pad(port) != NULL;
++    int n = host_pad_source(port, &xstate, &slot);
++    present = slot >= 0 || (n >= 0 && sdl_pad((DWORD)n) != NULL);
      pad_unlock();
-@@ -168,6 +291,17 @@ static int host_pad_present(DWORD port)
+     return present;
+ }
+@@ -168,13 +366,69 @@ static int host_pad_present(DWORD port)
  static void host_pad_rumble(DWORD port, WORD left, WORD right)
  {
      SDL_Gamepad *pad;
-+#ifdef XBOX_INPUT_XINPUT_FIRST
 +    XINPUT_STATE xstate;
-+    int slot = xinput_slot(port, &xstate);
++    int slot, n;
+     pad_lock();
+-    pad = sdl_pad(port);
++    n = host_pad_source(port, &xstate, &slot);
++#ifdef XBOX_INPUT_XINPUT_FIRST
 +    if (slot >= 0) {
 +        XINPUT_VIBRATION vibration = { left, right };
++        pad_unlock();
 +        XInputSetState((DWORD)slot, &vibration);
 +        return;
 +    }
-+    if (xinput_any())
-+        return;
 +#endif
-     pad_lock();
-     pad = sdl_pad(port);
++    pad = n >= 0 ? sdl_pad((DWORD)n) : NULL;
      /* SDL rumble runs for a duration; titles resend it continuously. */
-@@ -175,6 +309,51 @@ static void host_pad_rumble(DWORD port, WORD left, WORD right)
+     if (pad)
          SDL_RumbleGamepad(pad, left, right, 1000);
      pad_unlock();
  }
@@ -7054,7 +7177,7 @@ index 4bffbb4b..41b2bb50 100644
  #else
  static int host_pad_present(DWORD port)
  {
-@@ -186,8 +365,28 @@ static void host_pad_rumble(DWORD port, WORD left, WORD right)
+@@ -186,8 +440,28 @@ static void host_pad_rumble(DWORD port, WORD left, WORD right)
  {
      (void)port; (void)left; (void)right;
  }
@@ -7083,7 +7206,7 @@ index 4bffbb4b..41b2bb50 100644
  static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS] = { FALSE };
  static DWORD g_last_packet[XBOX_MAX_CONTROLLERS] = { 0 };
  static DWORD g_packet_bias[XBOX_MAX_CONTROLLERS];
-@@ -205,7 +404,88 @@ static DWORD finish_state(DWORD port, XBOX_INPUT_STATE *state)
+@@ -205,7 +479,88 @@ static DWORD finish_state(DWORD port, XBOX_INPUT_STATE *state)
      return ERROR_SUCCESS;
  }
  
@@ -7173,7 +7296,7 @@ index 4bffbb4b..41b2bb50 100644
   *
   * The keys come from keyboard.c (RECOMP_KEYBOARD=1, the map, RECOMP_KEYMAP
   * and RECOMP_MENU_KEYS); the windows record them. Here, beside the pad: a
-@@ -213,7 +493,6 @@ static DWORD finish_state(DWORD port, XBOX_INPUT_STATE *state)
+@@ -213,7 +568,6 @@ static DWORD finish_state(DWORD port, XBOX_INPUT_STATE *state)
   *
   * Declared rather than included so src/input does not depend on the video
   * module's include path. */
@@ -7181,7 +7304,7 @@ index 4bffbb4b..41b2bb50 100644
  extern int xbox_FramebufferMouse(float *x, float *y);
  extern void xbox_FramebufferSetMousePressHandler(int (*handler)(float, float));
  
-@@ -230,6 +509,141 @@ static BOOL keyboard_enabled(void)
+@@ -230,6 +584,141 @@ static BOOL keyboard_enabled(void)
      return on ? TRUE : FALSE;
  }
  
@@ -7323,7 +7446,7 @@ index 4bffbb4b..41b2bb50 100644
  static int menu_press(float x, float y)
  {
      return keyboard_enabled() && xbox_InputKeyboardMenu() &&
-@@ -257,16 +671,33 @@ static BOOL menu_click(void)
+@@ -257,16 +746,33 @@ static BOOL menu_click(void)
      return now < a_until;
  }
  
@@ -7364,7 +7487,7 @@ index 4bffbb4b..41b2bb50 100644
          s_keyboard_hook(s, menu ? TRUE : FALSE);
      return 1;
  }
-@@ -283,12 +714,12 @@ static int keyboard_pad(XBOX_INPUT_STATE *s)
+@@ -283,12 +789,12 @@ static int keyboard_pad(XBOX_INPUT_STATE *s)
   * Merging is also the better rule. A real pad keeps working -- its
   * buttons are already in pState and the keyboard only adds to them --
   * and there is no special case left to get wrong. */
@@ -7379,7 +7502,7 @@ index 4bffbb4b..41b2bb50 100644
          return;
      pState->Gamepad.wButtons |= kb.Gamepad.wButtons;
      for (i = 0; i < 8; i++)
-@@ -308,95 +739,92 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
+@@ -308,95 +814,92 @@ static void keyboard_merge(XBOX_INPUT_STATE *pState)
   * names, except that the pad's shoulders are LB/RB and the Xbox's are
   * BLACK/WHITE; unnamed inputs keep their own button. A trigger used as a
   * button counts past a third of its travel. */
@@ -7521,23 +7644,22 @@ index 4bffbb4b..41b2bb50 100644
  
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
          return ERROR_DEVICE_NOT_CONNECTED;
--
--    if (xbox_FramebufferHostInputCaptured()) {
--        DWORD connected = host_pad_state(dwPort, &xi_state);
--        if (connected != ERROR_SUCCESS && !(dwPort == 0 && keyboard_enabled()))
 +    pad = port_pad(dwPort);
 +    keys = port_keys(dwPort);
 +    captured = xbox_FramebufferHostInputCaptured();
 +    blocked = xbox_InputIsBlocked();
 +    wheel_connected = host_wheel_state(dwPort, !captured && !blocked, &wheel);
-+
+ 
+-    if (xbox_FramebufferHostInputCaptured()) {
+-        DWORD connected = host_pad_state(dwPort, &xi_state);
+-        if (connected != ERROR_SUCCESS && !(dwPort == 0 && keyboard_enabled()))
 +    if (captured) {
 +        DWORD connected = pad >= 0 ? host_pad_state((DWORD)pad, &xi_state) : ERROR_DEVICE_NOT_CONNECTED;
 +        if (!wheel_connected && connected != ERROR_SUCCESS && !(keys && keyboard_enabled()))
              return connected;
          memset(pState, 0, sizeof *pState);
          /* Neutralization must be a new packet, even when the physical pad
-@@ -407,25 +835,35 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -407,25 +910,35 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
          return ERROR_SUCCESS;
      }
  
@@ -7583,7 +7705,7 @@ index 4bffbb4b..41b2bb50 100644
      memset(pState, 0, sizeof(XBOX_INPUT_STATE));
      pState->dwPacketNumber = xi_state.dwPacketNumber;
      pad_buttons(&xi_state.Gamepad, &pState->Gamepad);
-@@ -435,14 +873,45 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -435,14 +948,46 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
      pState->Gamepad.sThumbRX = xi_state.Gamepad.sThumbRX;
      pState->Gamepad.sThumbRY = xi_state.Gamepad.sThumbRY;
  
@@ -7611,19 +7733,20 @@ index 4bffbb4b..41b2bb50 100644
 +    if (now >= next) {
 +        int sdl = 0;
 +        if (SDL_WasInit(SDL_INIT_GAMEPAD)) {
-+            SDL_JoystickID *ids = SDL_GetGamepads(&sdl);
-+            SDL_free(ids);
++            SDL_JoystickID ids[XBOX_HOST_PADS];
++            pad_lock();
++            sdl = sdl_listed(ids, XBOX_HOST_PADS);
++            pad_unlock();
 +        }
 +        count = sdl;
 +#ifdef XBOX_INPUT_XINPUT_FIRST
-+        {   /* Windows D3D11 builds read XInput pads first. */
-+            XINPUT_STATE x;
-+            int xi = 0;
-+            for (DWORD i = 0; i < 4; ++i)
-+                if (XInputGetState(i, &x) == ERROR_SUCCESS) xi = (int)i + 1;
-+            if (xi > count) count = xi;
++        {   /* Windows D3D11 builds read XInput pads first, then the SDL pads
++             * XInput does not see (all SDL pads only while there is none). */
++            int xi = (int)xinput_count();
++            count = sdl_pads_merged() ? xi + sdl : (xi ? xi : sdl);
 +        }
 +#endif
++        if (count > XBOX_HOST_PADS) count = XBOX_HOST_PADS;
 +        next = now + 500;
 +    }
 +    return count;
@@ -7633,7 +7756,7 @@ index 4bffbb4b..41b2bb50 100644
  }
  
  uint32_t xbox_InputHostPad(uint32_t port, uint16_t *buttons,
-@@ -451,8 +920,10 @@ uint32_t xbox_InputHostPad(uint32_t port, uint16_t *buttons,
+@@ -451,10 +996,12 @@ uint32_t xbox_InputHostPad(uint32_t port, uint16_t *buttons,
  {
      XINPUT_STATE state;
  #ifndef XBOX_INPUT_HOST_PAD
@@ -7643,9 +7766,12 @@ index 4bffbb4b..41b2bb50 100644
          SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 +    }
  #endif
-     if (port >= XBOX_MAX_CONTROLLERS || host_pad_state(port, &state) != ERROR_SUCCESS)
+-    if (port >= XBOX_MAX_CONTROLLERS || host_pad_state(port, &state) != ERROR_SUCCESS)
++    if (port >= XBOX_HOST_PADS || host_pad_state(port, &state) != ERROR_SUCCESS)
          return ERROR_DEVICE_NOT_CONNECTED;
-@@ -470,9 +941,10 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
+     if (buttons) *buttons = state.Gamepad.wButtons;
+     if (left_trigger) *left_trigger = state.Gamepad.bLeftTrigger;
+@@ -470,9 +1017,10 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
  {
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
          return ERROR_DEVICE_NOT_CONNECTED;
@@ -7659,7 +7785,7 @@ index 4bffbb4b..41b2bb50 100644
      return ERROR_SUCCESS;
  }
  
-@@ -487,7 +959,8 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
+@@ -487,7 +1035,8 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
      if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps)
          return ERROR_DEVICE_NOT_CONNECTED;
      (void)dwFlags;
@@ -7670,10 +7796,22 @@ index 4bffbb4b..41b2bb50 100644
      memset(pCaps, 0, sizeof(XBOX_INPUT_CAPABILITIES));
      pCaps->Type = 1;      /* XINPUT_DEVTYPE_GAMEPAD */
 diff --git a/src/input/xinput_xbox.h b/src/input/xinput_xbox.h
-index 151c2986..1c990cfc 100644
+index 151c2986..6dc326f5 100644
 --- a/src/input/xinput_xbox.h
 +++ b/src/input/xinput_xbox.h
-@@ -92,6 +92,19 @@ void xbox_InputInit(void);
+@@ -24,6 +24,11 @@ extern "C" {
+ /* Xbox controller port count */
+ #define XBOX_MAX_CONTROLLERS 4
+ 
++/* Host controllers a player can be given (RECOMP_INPUT_Pn=PAD1..PAD8): the
++ * XInput pads first, then the SDL gamepads XInput does not see. More than the
++ * game's four ports, so linked copies of the game can each take a later one. */
++#define XBOX_HOST_PADS 8
++
+ /* Xbox gamepad button flags */
+ #define XBOX_GAMEPAD_DPAD_UP        0x0001
+ #define XBOX_GAMEPAD_DPAD_DOWN      0x0002
+@@ -92,6 +97,19 @@ void xbox_InputInit(void);
  typedef void (*XBOX_KEYBOARD_HOOK)(XBOX_INPUT_STATE *state, BOOL menu);
  void xbox_InputSetKeyboardHook(XBOX_KEYBOARD_HOOK hook);
  
@@ -7693,12 +7831,13 @@ index 151c2986..1c990cfc 100644
  /**
   * Get the state of a controller.
   * Port: 0-3 (Xbox controller ports)
-@@ -119,6 +132,13 @@ BOOL xbox_InputIsConnected(DWORD dwPort);
+@@ -119,6 +137,14 @@ BOOL xbox_InputIsConnected(DWORD dwPort);
   * title's state merges in. For launchers and overlays that need the raw pad
   * through the same SDL3 path. Returns 0 when read, ERROR_DEVICE_NOT_CONNECTED
   * (1167) when the port has no pad. Starts SDL's gamepad subsystem on first use. */
-+/* How many host controllers are connected now (SDL gamepads; checked at most
-+ * twice a second). 0 when there are none or the gamepad subsystem is off. */
++/* How many host controllers are connected now (XInput pads plus the SDL
++ * gamepads XInput does not see; checked at most twice a second). 0 when there
++ * are none. */
 +int xbox_InputHostPadCount(void);
 +
 +/* An enabled, recognized racing wheel is present for this guest port. */
@@ -32595,10 +32734,10 @@ index 00000000..82ca4c78
 +endif()
 diff --git a/tests/input_bindings/parser_test.c b/tests/input_bindings/parser_test.c
 new file mode 100644
-index 00000000..a8ecd6d5
+index 00000000..045ad552
 --- /dev/null
 +++ b/tests/input_bindings/parser_test.c
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,85 @@
 +#include "../../src/input/input_bindings.h"
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -32661,9 +32800,10 @@ index 00000000..a8ecd6d5
 +    CHECK(xb_player_input_parse("pad2", &pad, &keys) && pad == 1 && keys == 0);
 +    CHECK(xb_player_input_parse(" PAD1 + keys2 ", &pad, &keys) && pad == 0 && keys == 2);
 +    CHECK(xb_player_input_parse("keys1", &pad, &keys) && pad == -1 && keys == 1);
++    CHECK(xb_player_input_parse("pad8+keys1", &pad, &keys) && pad == 7 && keys == 1);
 +    CHECK(xb_player_input_parse("none", &pad, &keys) && pad == -1 && keys == 0);
 +    pad = keys = 7;
-+    CHECK(!xb_player_input_parse("pad5", &pad, &keys) && !xb_player_input_parse("pad1+pad2", &pad, &keys) &&
++    CHECK(!xb_player_input_parse("pad9", &pad, &keys) && !xb_player_input_parse("pad0", &pad, &keys) && !xb_player_input_parse("pad1+pad2", &pad, &keys) &&
 +          !xb_player_input_parse("keys1+keys2", &pad, &keys) && !xb_player_input_parse("none+pad1", &pad, &keys) &&
 +          !xb_player_input_parse("pad1+", &pad, &keys) && !xb_player_input_parse("", &pad, &keys) &&
 +          !xb_player_input_parse(NULL, &pad, &keys) && !xb_player_input_parse("keys3", &pad, &keys));
@@ -33048,7 +33188,7 @@ index 651ac4ce..8f591a74 100644
 +    add_test(NAME input_sdl_wheel_disabled COMMAND input_sdl_pad --wheel-disabled)
  endif()
 diff --git a/tests/input_sdl_pad/test_main.c b/tests/input_sdl_pad/test_main.c
-index 84b63982..e0958d7c 100644
+index 84b63982..1ba23645 100644
 --- a/tests/input_sdl_pad/test_main.c
 +++ b/tests/input_sdl_pad/test_main.c
 @@ -1,5 +1,5 @@
@@ -33067,7 +33207,7 @@ index 84b63982..e0958d7c 100644
  int xbox_FramebufferHostInputCaptured(void) { return 0; }
  int xbox_FramebufferMouse(float *x, float *y) { *x = *y = 0; return 0; }
  void xbox_FramebufferSetMousePressHandler(int (*handler)(float, float)) { (void)handler; }
-@@ -41,7 +42,171 @@ static int wait_present(int want)
+@@ -41,7 +42,231 @@ static int wait_present(int want)
      return 0;
  }
  
@@ -33236,11 +33376,71 @@ index 84b63982..e0958d7c 100644
 +    CHECK(wait_wheel(0, &state));
 +}
 +
++static SDL_Joystick *attach_usb(SDL_JoystickID *id, Uint16 vendor, Uint16 product)
++{
++    SDL_VirtualJoystickDesc desc;
++    SDL_INIT_INTERFACE(&desc);
++    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
++    desc.vendor_id = vendor;
++    desc.product_id = product;
++    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
++    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
++    *id = SDL_AttachVirtualJoystick(&desc);
++    return *id ? SDL_OpenJoystick(*id) : NULL;
++}
++
++/* Host controllers past the game's four ports exist, for linked copies of the game. */
++static int wait_host_pad(uint32_t port, int want)
++{
++    uint16_t b;
++    for (int i = 0; i < 40; ++i) {
++        if ((xbox_InputHostPad(port, &b, 0, 0, 0, 0, 0, 0) == 0) == want) return 1;
++        SDL_Delay(100);
++    }
++    return 0;
++}
++
++/* XInput and SDL together (no physical pad here, so no XInput slot holds one):
++ * an Xbox pad SDL lists is XInput's to read and is left out, so it never
++ * becomes a second player; other pads follow on, up to XBOX_HOST_PADS. */
++static void merged_checks(void)
++{
++    enum { PADS = 6 };
++    SDL_JoystickID ids[PADS], xbox_id;
++    SDL_Joystick *pads[PADS], *xbox;
++    uint16_t b;
++
++    xbox = attach_usb(&xbox_id, 0x045e, 0x028e);   /* Xbox 360 controller */
++    CHECK(xbox != NULL);
++    SDL_SetJoystickVirtualButton(xbox, SDL_GAMEPAD_BUTTON_NORTH, true);
++    for (int i = 0; i < PADS; ++i) {
++        pads[i] = attach_usb(&ids[i], 0x054c, 0x0ce6);   /* DualSense */
++        CHECK(pads[i] != NULL);
++        if (pads[i]) SDL_SetJoystickVirtualButton(pads[i], SDL_GAMEPAD_BUTTON_SOUTH, true);
++    }
++    SDL_UpdateJoysticks();
++    CHECK(wait_host_pad(PADS - 1, 1));
++    CHECK(!wait_host_pad(PADS, 1));   /* the Xbox pad is not a seventh */
++    CHECK(xbox_InputHostPadCount() == PADS || (SDL_Delay(600), xbox_InputHostPadCount() == PADS));
++    for (uint32_t i = 0; i < PADS; ++i) {
++        CHECK(xbox_InputHostPad(i, &b, 0, 0, 0, 0, 0, 0) == 0);
++        CHECK(b == XINPUT_GAMEPAD_A);   /* a DualSense, never the Xbox pad's Y */
++    }
++    CHECK(xbox_InputHostPad(XBOX_HOST_PADS, &b, 0, 0, 0, 0, 0, 0) == ERROR_DEVICE_NOT_CONNECTED);
++    for (int i = 0; i < PADS; ++i) {
++        if (pads[i]) SDL_CloseJoystick(pads[i]);
++        SDL_DetachVirtualJoystick(ids[i]);
++    }
++    if (xbox) SDL_CloseJoystick(xbox);
++    SDL_DetachVirtualJoystick(xbox_id);
++    CHECK(wait_host_pad(0, 0));
++}
++
 +int main(int argc, char **argv)
  {
      SDL_JoystickID id;
      SDL_Joystick *js;
-@@ -50,13 +215,23 @@ int main(void)
+@@ -50,13 +275,23 @@ int main(void)
      int16_t lx, ly, rx, ry;
      XBOX_VIBRATION vib = { 0x8000, 0x4000 };
  
@@ -33265,11 +33465,12 @@ index 84b63982..e0958d7c 100644
  
      /* Buttons: SDL's positional south/east/west/north are XInput A/B/X/Y, shoulders and start map across. */
      SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_SOUTH, true);
-@@ -112,6 +287,8 @@ int main(void)
+@@ -112,6 +347,9 @@ int main(void)
  
      SDL_CloseJoystick(js);
      SDL_DetachVirtualJoystick(id);
 +    CHECK(wait_present(0));
++    merged_checks();
 +    wheel_checks(enabled);
      SDL_Quit();
      printf("SDL pad contract: %u checks, %u failures\n", checks, failures);

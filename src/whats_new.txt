@@ -1,4 +1,5 @@
 ## 2.8.7
+- Controllers: XInput and SDL pads now work together. Xbox pads are read through XInput as before, and PlayStation, Switch and other pads that SDL knows join after them, so an Xbox pad and a DualSense can play split screen together. An Xbox pad is never counted twice. Set RECOMP_SDL_PADS=0 to go back to the old rule (SDL pads only when no Xbox pad is connected).
 - Racing wheels: fixed pedals that 2.8.6 broke on some wheels (issue #53). Before a wheel sends its first reading the game sees every axis half way, and 2.8.6 took that as where the pedals rest, so a released pedal read fully pressed. A pedal now waits until it reads near one end of its axis and rests there.
 - Racing wheels: the log names an axis only once it moves across most of its range, so the first reading no longer shows up as a move.
 

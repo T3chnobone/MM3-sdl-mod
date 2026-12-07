@@ -22,9 +22,26 @@ static DWORD WINAPI fake_xinput_get_state(DWORD port, XINPUT_STATE *state)
     return result;
 }
 
+/* The runtime's host pad (XInput then SDL pads), over the same fake ports. */
+#include <stdint.h>
+uint32_t fake_host_pad(uint32_t port, uint16_t *buttons, uint8_t *left_trigger, uint8_t *right_trigger,
+                       int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
+{
+    XINPUT_STATE state;
+    if (fake_xinput_get_state(port, &state) != ERROR_SUCCESS)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    *buttons = state.Gamepad.wButtons;
+    *left_trigger = state.Gamepad.bLeftTrigger;
+    *right_trigger = state.Gamepad.bRightTrigger;
+    *lx = state.Gamepad.sThumbLX; *ly = state.Gamepad.sThumbLY;
+    *rx = state.Gamepad.sThumbRX; *ry = state.Gamepad.sThumbRY;
+    return ERROR_SUCCESS;
+}
+
 /* Redirect after the platform declaration: production still calls real XInput,
  * while this translation unit never depends on attached hardware. */
 #define XInputGetState fake_xinput_get_state
+#define xbox_InputHostPad fake_host_pad
 #define GetRawInputDeviceList fake_raw_input_device_list
 #define GetRawInputDeviceInfoA fake_raw_input_device_info
 /* The update button, aimed at a local stand-in for GitHub; the question is
@@ -426,7 +443,7 @@ static void expect_ports(HWND window, unsigned mask)
     CHECK(rows == 4);
     if (count) snprintf(expected, sizeof expected, "%s detected: %d connected. Test sticks/triggers in Controls.",
         count == 1 ? "Controller" : "Controllers", count);
-    else snprintf(expected, sizeof expected, "No controller detected (XInput). Check Controls.");
+    else snprintf(expected, sizeof expected, "No controller detected (XInput or SDL). Check Controls.");
     CHECK(!strcmp(summary, expected));
     controller_summary_layout(window);
 }
@@ -446,7 +463,7 @@ static void controller_detection(HWND window, const char *capture_name)
     select_page(window, 1);
     timer_ports(window, 0, -1, NULL);
     GetDlgItemTextA(window, ID_PAD_HINT, text, sizeof text);
-    CHECK(strstr(text, "No XInput controller detected") && strstr(text, "XInput mode"));
+    CHECK(strstr(text, "No controller detected") && strstr(text, "Connect or pair"));
     controllers_layout(window);
 
     /* A newly connected held button must be visible without navigating the UI. */
@@ -513,7 +530,7 @@ static void controller_detection(HWND window, const char *capture_name)
     fake_raw_device(RIM_TYPEHID, 0x054c, 0x0ce6, 1, 5);
     SendMessageA(window, WM_DEVICECHANGE, 0, 0);
     GetDlgItemTextA(window, ID_PAD_SUMMARY, text, sizeof text);
-    CHECK(!strcmp(text, "DualSense connected. XInput needed for play (see Controls)."));
+    CHECK(!strcmp(text, "DualSense found but not readable. Try Steam Input (see Controls)."));
     GetDlgItemTextA(window, ID_PAD_HINT, text, sizeof text);
     CHECK(strstr(text, "DualSense found") && strstr(text, "Steam Input"));
     controllers_layout(window);

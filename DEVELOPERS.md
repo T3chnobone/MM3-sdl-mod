@@ -1132,6 +1132,7 @@ tools\venv\Scripts\python.exe tools\car-mods\prepare.py --restore
 | `MM3_LAUNCHER` | automatic | On Windows, `auto` uses the saved startup preference. `1` opens the window and `0` skips it. Launch arguments `--settings` and `--play` take precedence. For `scripts/play.ps1`, `-NoLauncher` selects direct launch. |
 | `MM3_LAUNCHER_CONFIG` | beside `display.ini` | Override `launcher.ini`, which stores bindings, Mods and network settings. |
 | `RECOMP_KEYMAP` / `MM3_DRIVE_KEYMAP` | saved bindings | Keyboard/mouse bindings and driving actions, edited through Controls. Explicit environment maps use `ACTION:VK` pairs with hexadecimal Win32 key codes. |
+| `RECOMP_SDL_PADS` | `1` | DirectX 11 build: `1` reads XInput pads first, then every SDL gamepad XInput does not read (PlayStation, Switch, generic), up to 8 host controllers; Xbox-type SDL pads are left to XInput so none counts twice. `0` restores 2.8.7's rule: SDL pads only while no XInput pad is connected. |
 | `RECOMP_PADMAP` | saved bindings | Controller button/trigger bindings, edited through Controls; maps use `DESTINATION:SOURCE` pairs such as `A:RB`. Applies to all four XInput ports. |
 | `RECOMP_LOADING_SPINNER` | saved setting or `1` | Show the native loading animation during long gaps between game flips. |
 | `MM3_NATIVE_FOG` | saved setting or `1` | Enable native depth fog, skyline masking and camera-aware sky blending. |

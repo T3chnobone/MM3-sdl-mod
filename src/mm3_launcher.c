@@ -10,6 +10,7 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <xinput.h>
+#include <stdint.h>
 #include <mmsystem.h>
 #pragma comment(lib, "winmm.lib")   /* joyGetPosEx: wheel button capture */
 #include <ctype.h>
@@ -1930,6 +1931,29 @@ static int wheel_buttons_poll(Launcher *ui, int bind)
     return pressed;
 }
 
+/* A player's controller as the game sees it (xbox_InputHostPad): the XInput
+ * pads first, then the PlayStation, Switch and other pads SDL reads. */
+extern uint32_t xbox_InputHostPad(uint32_t port, uint16_t *buttons, uint8_t *left_trigger, uint8_t *right_trigger,
+                                  int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry);
+
+static DWORD launcher_pad_state(DWORD port, XINPUT_STATE *s)
+{
+    uint16_t buttons = 0;
+    uint8_t left = 0, right = 0;
+    int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+    if (xbox_InputHostPad(port, &buttons, &left, &right, &lx, &ly, &rx, &ry) != 0)
+        return ERROR_DEVICE_NOT_CONNECTED;
+    memset(s, 0, sizeof *s);
+    s->Gamepad.wButtons = buttons;
+    s->Gamepad.bLeftTrigger = left;
+    s->Gamepad.bRightTrigger = right;
+    s->Gamepad.sThumbLX = lx;
+    s->Gamepad.sThumbLY = ly;
+    s->Gamepad.sThumbRX = rx;
+    s->Gamepad.sThumbRY = ry;
+    return ERROR_SUCCESS;
+}
+
 static void poll_pads(Launcher *ui)
 {
     char text[512] = "", summary[128], hint[160];
@@ -1945,7 +1969,7 @@ static void poll_pads(Launcher *ui)
     }
     for (int i = 0; i < 4; ++i) {
         XINPUT_STATE state;
-        int connected = XInputGetState((DWORD)i, &state) == ERROR_SUCCESS;
+        int connected = launcher_pad_state((DWORD)i, &state) == ERROR_SUCCESS;
         char buttons[96] = "";
         WORD pressed = connected && ui->pad_seen[i] ? state.Gamepad.wButtons & (WORD)~ui->previous_pad[i] : 0;
         if (connected) {
@@ -1965,15 +1989,15 @@ static void poll_pads(Launcher *ui)
     }
     if (!count) {
         if (ui->dualsense_count) {
-            snprintf(summary, sizeof summary, "DualSense connected. XInput needed for play (see Controls).");
-            snprintf(hint, sizeof hint, "DualSense found. Enable Steam Input\r\nfor this game (see Play_game.txt).");
+            snprintf(summary, sizeof summary, "DualSense found but not readable. Try Steam Input (see Controls).");
+            snprintf(hint, sizeof hint, "DualSense found but not read. Reconnect it\r\nor enable Steam Input (see Play_game.txt).");
         } else if (checked(ui, ID_WHEEL_ENABLED)) {
             /* DirectInput wheels are not XInput: only the game looks for them (#53). */
-            snprintf(summary, sizeof summary, "No XInput controller. The game looks for the racing wheel at start.");
-            snprintf(hint, sizeof hint, "No XInput pad. Wheels are not listed here:\r\nthe game finds the wheel when it starts.");
+            snprintf(summary, sizeof summary, "No controller. The game looks for the racing wheel at start.");
+            snprintf(hint, sizeof hint, "No controller. Wheels are not listed here:\r\nthe game finds the wheel when it starts.");
         } else {
-            snprintf(summary, sizeof summary, "No controller detected (XInput). Check Controls.");
-            snprintf(hint, sizeof hint, "No XInput controller detected.\r\nConnect/pair it or use XInput mode.");
+            snprintf(summary, sizeof summary, "No controller detected (XInput or SDL). Check Controls.");
+            snprintf(hint, sizeof hint, "No controller detected.\r\nConnect or pair it, then wait a second.");
         }
     } else {
         snprintf(summary, sizeof summary, "%s detected: %d connected. Test sticks/triggers in Controls.",

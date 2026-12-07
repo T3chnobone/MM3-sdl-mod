@@ -203,7 +203,9 @@ The full guide is in [tools/car-mods/README.md](tools/car-mods/README.md).
 ## Controls
 
 - **Controller:** Xbox and PlayStation (DualSense) controllers work, with vibration. Up to
-  four players.
+  four players. Xbox pads are read through XInput and any other pad SDL supports
+  (PlayStation, Switch, many generic pads) joins after them, so the two kinds can be
+  mixed. Player slots can name controllers 1 to 8 (`RECOMP_INPUT_P1=PAD5`).
 - **Keyboard:**
   - Driving: arrows drive, **Space** is the handbrake, **C** changes the camera.
   - Menus: **Z** confirms, **X** or **Escape** goes back, **Enter** pauses.
