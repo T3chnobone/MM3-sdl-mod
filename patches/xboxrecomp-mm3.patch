@@ -32825,10 +32825,10 @@ index 00000000..045ad552
 +}
 diff --git a/tests/input_bindings/runtime_test.c b/tests/input_bindings/runtime_test.c
 new file mode 100644
-index 00000000..f7168f01
+index 00000000..6291bf28
 --- /dev/null
 +++ b/tests/input_bindings/runtime_test.c
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,357 @@
 +/* Production input, framebuffer mouse/key handling and USB report encoding.
 + * Only physical XInput calls are replaced; no game or controller needed. */
 +#include <windows.h>
@@ -33138,6 +33138,15 @@ index 00000000..f7168f01
 +int main(int argc, char **argv)
 +{
 +    CHECK(argc == 2);
++    /* Only this test's virtual pads: a real controller paired to the machine
++     * (SDL reads PlayStation and other pads beside XInput) must not take a
++     * host controller slot. */
++    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT, "0");
++    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
 +    _putenv_s("RECOMP_KEYBOARD", "1"); _putenv_s("RECOMP_KEYBOARD_LAYOUT", "mm3");
 +    _putenv_s("RECOMP_KEYMAP", ""); _putenv_s("MM3_DRIVE_KEYMAP", "");
 +    _putenv_s("RECOMP_PADMAP", ""); _putenv_s("RECOMP_PAD_SCRIPT", "");
@@ -33188,7 +33197,7 @@ index 651ac4ce..8f591a74 100644
 +    add_test(NAME input_sdl_wheel_disabled COMMAND input_sdl_pad --wheel-disabled)
  endif()
 diff --git a/tests/input_sdl_pad/test_main.c b/tests/input_sdl_pad/test_main.c
-index 84b63982..1ba23645 100644
+index 84b63982..22c054a5 100644
 --- a/tests/input_sdl_pad/test_main.c
 +++ b/tests/input_sdl_pad/test_main.c
 @@ -1,5 +1,5 @@
@@ -33440,11 +33449,20 @@ index 84b63982..1ba23645 100644
  {
      SDL_JoystickID id;
      SDL_Joystick *js;
-@@ -50,13 +275,23 @@ int main(void)
+@@ -50,13 +275,32 @@ int main(void)
      int16_t lx, ly, rx, ry;
      XBOX_VIBRATION vib = { 0x8000, 0x4000 };
  
 +    int enabled = argc != 2 || strcmp(argv[1], "--wheel-disabled");
++    /* Only this test's virtual pads: a real controller paired to the machine
++     * (SDL reads PlayStation and other pads beside XInput) must not take a
++     * host controller slot. */
++    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "0");
++    SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT, "0");
++    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
 +    _putenv_s("RECOMP_WHEEL", enabled ? "1" : "0");
 +    _putenv_s("RECOMP_WHEEL_AXES", "2,-1,3");
 +    _putenv_s("RECOMP_WHEEL_FFB", "15");
@@ -33465,7 +33483,7 @@ index 84b63982..1ba23645 100644
  
      /* Buttons: SDL's positional south/east/west/north are XInput A/B/X/Y, shoulders and start map across. */
      SDL_SetJoystickVirtualButton(js, SDL_GAMEPAD_BUTTON_SOUTH, true);
-@@ -112,6 +347,9 @@ int main(void)
+@@ -112,6 +356,9 @@ int main(void)
  
      SDL_CloseJoystick(js);
      SDL_DetachVirtualJoystick(id);
